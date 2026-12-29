@@ -1,0 +1,6 @@
+{
+    "name": "mathsgod/vx-www-dist",
+    "description": "Compiled VX frontend assets for PUXT-VX",
+    "type": "library",
+    "license": "proprietary"
+}

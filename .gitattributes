@@ -1,0 +1,12 @@
+/.github export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore
+/config.prod.json export-ignore
+/css export-ignore
+/data export-ignore
+/favicon.ico export-ignore
+/fonts export-ignore
+/images export-ignore
+/index.html export-ignore
+/js export-ignore
+/vendors export-ignore

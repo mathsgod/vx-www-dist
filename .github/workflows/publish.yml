@@ -1,0 +1,104 @@
+name: Publish VX frontend
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: VX tag (for example 1.0.0), blank for latest
+        required: false
+        type: string
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: read
+concurrency:
+  group: vx-dist
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      source: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Select an unpublished stable tag
+        id: tag
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$VERSION" ]]; then
+            VERSION=$(git ls-remote --tags --refs https://github.com/mathsgod/vx.git |
+              cut -d/ -f3 | grep -E '^[1-9][0-9]*\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          fi
+          [[ "$VERSION" =~ ^[1-9][0-9]*\.[0-9]+\.[0-9]+$ ]]
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" --silent 2>/dev/null; then
+            exit 0
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        id: source
+        if: steps.tag.outputs.version
+        with:
+          repository: mathsgod/vx
+          ref: refs/tags/${{ steps.tag.outputs.version }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: steps.tag.outputs.version
+        with:
+          node-version: 24
+      - name: Test and compile
+        if: steps.tag.outputs.version
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          test "$(node -p 'require("./package.json").version')" = "$VERSION"
+          npm ci --ignore-scripts --no-audit
+          npm test
+          NODE_OPTIONS=--openssl-legacy-provider npm run build
+          test -s dist/index.html
+          tar -cf "$RUNNER_TEMP/ui.tar" -C dist .
+      - uses: actions/upload-artifact@v4
+        if: steps.tag.outputs.version
+        with:
+          name: compiled-ui
+          path: ${{ runner.temp }}/ui.tar
+          retention-days: 1
+
+  publish:
+    needs: build
+    if: needs.build.outputs.version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: compiled-ui
+          path: ${{ runner.temp }}
+      - name: Publish matching Composer tag
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          SOURCE: ${{ needs.build.outputs.source }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest=$(git tag | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+          [[ "$(printf '%s\n' "$latest" "$VERSION" | sort -V | tail -1)" = "$VERSION" ]]
+          mkdir "$RUNNER_TEMP/ui"
+          tar -xf "$RUNNER_TEMP/ui.tar" -C "$RUNNER_TEMP/ui"
+          rsync -a --delete "$RUNNER_TEMP/ui/" dist/
+          test -s dist/index.html
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f -- dist
+          git commit -m "Build VX $VERSION from $SOURCE"
+          git tag "$VERSION"
+          git push --atomic origin HEAD:main "refs/tags/$VERSION"
+          gh release create "$VERSION" --verify-tag --title "$VERSION" --notes "Built from https://github.com/mathsgod/vx/commit/$SOURCE"
